@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>אלבומים</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:radial-gradient(ellipse at center,#fdfaf4 0%,#ebe3d3 80%);
+    color:#4a4038;font-family:"David Libre","Frank Ruhl Libre",Georgia,"David",serif;
+    display:flex;align-items:center;justify-content:center;padding:24px
+  }
+  .box{width:min(92vw,380px);text-align:center}
+  h1{font-weight:400;font-size:30px;margin:0 0 8px}
+  p{margin:0 0 26px;opacity:.75;font-size:16px;line-height:1.5}
+  input{
+    width:100%;padding:14px 16px;font:inherit;font-size:20px;letter-spacing:.14em;text-align:center;
+    direction:ltr;border:1px solid rgba(74,64,56,.4);border-radius:12px;background:#fffdf8;color:#4a4038
+  }
+  button{
+    margin-top:14px;width:100%;padding:13px;font:inherit;font-size:17px;border-radius:999px;cursor:pointer;
+    background:#4a4038;color:#fdfaf4;border:0
+  }
+  button:disabled{opacity:.5;cursor:default}
+  #msg{min-height:24px;margin-top:14px;font-size:15px;color:#9a4a3a}
+  #viewer{position:fixed;inset:0;border:0;width:100%;height:100%;display:none;background:#fdfaf4}
+</style>
+</head>
+<body>
+  <div class="box" id="gate">
+    <h1>אלבום</h1>
+    <p>הזינו את הקוד שקיבלתם כדי לפתוח את האלבום</p>
+    <form id="form" autocomplete="off">
+      <input id="code" type="text" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="24" spellcheck="false" autocapitalize="characters">
+      <button id="go" type="submit">פתיחה</button>
+    </form>
+    <div id="msg"></div>
+  </div>
+  <iframe id="viewer" title="אלבום"></iframe>
+
+<script>
+  const te = new TextEncoder();
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const norm = s => s.replace(/[\s-]/g, '').toUpperCase();
+
+  async function tryOpen(entry, code) {
+    const key0 = await crypto.subtle.importKey('raw', te.encode(code), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      {name: 'PBKDF2', salt: b64(entry.salt), iterations: entry.iter, hash: 'SHA-256'},
+      key0, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+    try {
+      const pt = await crypto.subtle.decrypt({name: 'AES-GCM', iv: b64(entry.iv)}, key, b64(entry.ct));
+      return new TextDecoder().decode(pt);
+    } catch (e) { return null; }
+  }
+
+  document.getElementById('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const msg = document.getElementById('msg');
+    const go = document.getElementById('go');
+    const code = norm(document.getElementById('code').value);
+    if (code.length < 8) { msg.textContent = 'הקוד קצר מדי'; return; }
+    go.disabled = true; msg.textContent = 'בודקים...';
+    try {
+      const ids = await (await fetch('albums/manifest.json')).json();
+      for (const id of ids) {
+        const entry = await (await fetch(`albums/${id}.json`)).json();
+        const html = await tryOpen(entry, code);
+        if (html !== null) {
+          const v = document.getElementById('viewer');
+          v.srcdoc = html;
+          document.getElementById('gate').style.display = 'none';
+          v.style.display = 'block';
+          return;
+        }
+      }
+      msg.textContent = 'הקוד לא נכון';
+    } catch (err) {
+      msg.textContent = 'אירעה שגיאה, נסו שוב';
+    } finally {
+      go.disabled = false;
+      if (document.getElementById('viewer').style.display !== 'block') msg.textContent ||= '';
+    }
+  });
+</script>
+</body>
+</html>
