@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:radial-gradient(ellipse at center,#fdfaf4 0%,#ebe3d3 80%);
+    color:#4a4038;font-family:"David Libre","Frank Ruhl Libre",Georgia,"David",serif;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    overflow:hidden;user-select:none;-webkit-user-select:none
+  }
+  .stage{width:min(94vw,1240px);position:relative}
+  .book{position:relative;width:100%;aspect-ratio:1600/561;cursor:pointer}
+  .book::after{
+    content:"";position:absolute;left:3%;right:3%;bottom:-22px;height:34px;z-index:-1;
+    background:radial-gradient(ellipse at center,rgba(0,0,0,.55),rgba(0,0,0,0) 70%);filter:blur(4px)
+  }
+  #cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .title{margin-top:26px;font-size:18px;letter-spacing:.12em;opacity:.8}
+  .controls{margin-top:18px;display:flex;align-items:center;gap:22px;direction:ltr}
+  button{
+    background:transparent;border:1px solid rgba(74,64,56,.4);color:#4a4038;
+    padding:9px 18px;border-radius:999px;font:inherit;font-size:16px;cursor:pointer;min-width:112px
+  }
+  button:hover{background:rgba(74,64,56,.07)}
+  button:disabled{opacity:.3;cursor:default;background:transparent}
+  #count{min-width:130px;text-align:center;direction:rtl;font-size:16px;opacity:.85;letter-spacing:.04em}
+  .hint{margin-top:14px;font-size:14px;opacity:.6}
+  .rotate{display:none;margin-bottom:14px;font-size:15px;opacity:.8;text-align:center}
+  @media (orientation:portrait){.rotate{display:block}}
+</style>
+</head>
+<body>
+  <div class="rotate">לצפייה מיטבית סובבו את המכשיר לרוחב</div>
+  <div class="stage">
+    <div class="book" id="book"><canvas id="cv"></canvas></div>
+  </div>
+  <div class="title" id="albumTitle"></div>
+  <div class="controls">
+    <button id="prev" aria-label="עמוד קודם">‹ הקודם</button>
+    <span id="count"></span>
+    <button id="next" aria-label="עמוד הבא">הבא ›</button>
+  </div>
+  <div class="hint">לחצו על הדף, גררו או השתמשו בחיצים במקלדת</div>
+
+<script>
+  const ALBUM_TITLE = {{TITLE_JSON}};
+  const IMGS = {{IMGS_JSON}};
+  const SOUND_SRC = "{{SOUND_URI}}";
+  const FLIP_MS = 1200;
+  const CURL_R = 0.14;      // radius of the roll, in page widths
+
+  document.getElementById('albumTitle').textContent = ALBUM_TITLE;
+
+  const book = document.getElementById('book');
+  const canvas = document.getElementById('cv');
+  const countEl = document.getElementById('count');
+  const prevBtn = document.getElementById('prev');
+  const nextBtn = document.getElementById('next');
+  const gl = canvas.getContext('webgl', {antialias: true}) || canvas.getContext('experimental-webgl');
+
+  const VS = `attribute vec2 aPos; varying vec2 vUv;
+    void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+  // The page is bent in 3D along its length: a roll with radius r sits at position c.
+  // Paper left of the roll lies flat; the roll wraps it over the top, and the rest
+  // comes back flat on top of the stack. Only the topmost layer at each x is shown.
+  const FS = `precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uL, uR, uF, uB;
+    uniform float hL, hR, hF, hB, flipping, c, r;
+    const float PI = 3.14159265;
+    const vec3 PAPER_BL = vec3(0.957, 0.933, 0.894);
+    vec3 page(sampler2D t, float has, vec2 uv){ return has > 0.5 ? texture2D(t, uv).rgb : PAPER_BL; }
+    void main(){
+      float X = (vUv.x - 0.5) * 2.0;             // -1 (left edge) .. 1 (right edge), spine at 0
+      vec2 uv = vUv;
+      vec3 col = X >= 0.0 ? page(uR, hR, uv) : page(uL, hL, uv);
+      col *= 1.0 - 0.08 * exp(-abs(X) * 30.0);   // crease at the spine
+      if (flipping > 0.5) {
+        float bestZ = -1.0; float bx = 0.0; float bf = 0.0;
+        if (X >= 0.0 && X <= c) { bestZ = 0.0; bx = X; bf = 1.0; }              // flat front, on the table
+        if (r > 0.0 && X >= c && X <= c + r) {                                 // rolling over the cylinder
+          float s = clamp((X - c) / r, 0.0, 1.0);
+          float phi2 = PI - asin(s);
+          float x2 = c + r * phi2;
+          float z2 = r * (1.0 - cos(phi2));
+          if (x2 <= 1.0 && z2 > bestZ) { bestZ = z2; bx = x2; bf = 0.0; }
+        }
+        if (X <= c) {                                                          // flat back, lying on top
+          float xc = c + PI * r + (c - X);
+          if (xc <= 1.0 && 2.0 * r > bestZ) { bestZ = 2.0 * r; bx = xc; bf = 0.0; }
+        }
+        if (bestZ >= 0.0) {
+          vec3 lc; float k;
+          if (bf > 0.5) { lc = page(uF, hF, vec2(0.5 + 0.5 * bx, uv.y)); k = 1.0; }
+          else { lc = page(uB, hB, vec2(0.5 - 0.5 * bx, uv.y)); k = 0.80 + 0.20 * clamp(bestZ / (2.0 * r + 0.0001), 0.0, 1.0); }
+          col = lc * k;
+        } else {
+          col *= 1.0 - 0.25 * exp(-max(X - c, 0.0) * 14.0);                    // shadow cast by the sheet
+        }
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }`;
+
+  function compile(type, src) {
+    const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(sh));
+    return sh;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog); gl.useProgram(prog);
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+  const U = {};
+  ['uL','uR','uF','uB','hL','hR','hF','hB','flipping','c','r'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+
+  function makeTex(src) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, src);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  const dotCanvas = document.createElement('canvas'); dotCanvas.width = dotCanvas.height = 1;
+  const DUMMY = makeTex(dotCanvas);
+  const BLANK = {tex: DUMMY, has: 0};
+  let spreads = [];
+  let idx = 0, busy = false, staticL = BLANK, staticR = BLANK, leaf = null;
+
+  let CW = 0, CH = 0, DPR = 1;
+  function resize() {
+    const r = book.getBoundingClientRect();
+    DPR = window.devicePixelRatio || 1;
+    CW = r.width; CH = r.height;
+    canvas.width = Math.round(CW * DPR); canvas.height = Math.round(CH * DPR);
+    render();
+  }
+  window.addEventListener('resize', resize);
+
+  function bind(unit, tex) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); }
+
+  function render() {
+    if (!CW) return;
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    const f = leaf;
+    const fr = f ? f.front : BLANK, bk = f ? f.back : BLANK;
+    bind(0, staticL.tex); bind(1, staticR.tex); bind(2, fr.tex); bind(3, bk.tex);
+    gl.uniform1i(U.uL, 0); gl.uniform1i(U.uR, 1); gl.uniform1i(U.uF, 2); gl.uniform1i(U.uB, 3);
+    gl.uniform1f(U.hL, staticL.has); gl.uniform1f(U.hR, staticR.has);
+    gl.uniform1f(U.hF, fr.has); gl.uniform1f(U.hB, bk.has);
+    gl.uniform1f(U.flipping, f ? 1 : 0);
+    const p = f ? f.p : 0;
+    gl.uniform1f(U.c, 1 - p);
+    gl.uniform1f(U.r, CURL_R * Math.sin(Math.PI * p));
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  // A short paper rustle recording, played once per turn.
+  function playSound() {
+    try { const a = new Audio(SOUND_SRC); a.volume = 0.9; a.play().catch(() => {}); } catch (e) {}
+  }
+
+  function updateUI() {
+    countEl.textContent = idx === 0 ? 'התחלה' : idx === spreads.length - 1 ? 'סוף' : `${idx} / ${spreads.length - 2}`;
+    prevBtn.disabled = idx === 0 || busy;
+    nextBtn.disabled = idx === spreads.length - 1 || busy;
+  }
+
+  // dir = +1 turns the right-hand page over to the left; -1 turns it back.
+  function flip(dir) {
+    if (busy) return;
+    const target = idx + dir;
+    if (target < 0 || target >= spreads.length) return;
+    busy = true; updateUI(); playSound();
+    const i = Math.min(idx, target);
+    const front = spreads[i].R, back = spreads[i + 1].L;
+    if (dir > 0) { staticL = spreads[idx].L;  staticR = spreads[idx + 1].R; }
+    else         { staticL = spreads[target].L; staticR = spreads[idx].R; }
+    const from = dir > 0 ? 0 : 1, to = dir > 0 ? 1 : 0;
+    const t0 = performance.now();
+    const tick = now => {
+      const q = Math.min(1, (now - t0) / FLIP_MS);
+      const e = q < .5 ? 2 * q * q : 1 - Math.pow(-2 * q + 2, 2) / 2;   // ease in-out
+      leaf = {p: from + (to - from) * e, front, back};
+      render();
+      if (q < 1) requestAnimationFrame(tick);
+      else {
+        idx = target; staticL = spreads[idx].L; staticR = spreads[idx].R;
+        leaf = null; busy = false; render(); updateUI();
+      }
+    };
+    requestAnimationFrame(tick);
+  }
+
+  prevBtn.onclick = () => flip(-1);
+  nextBtn.onclick = () => flip(1);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight') flip(1);
+    if (e.key === 'ArrowLeft') flip(-1);
+  });
+  book.addEventListener('click', e => {
+    const r = book.getBoundingClientRect();
+    flip(e.clientX - r.left > r.width / 2 ? 1 : -1);
+  });
+  let tx = null;
+  book.addEventListener('touchstart', e => { tx = e.touches[0].clientX; }, {passive: true});
+  book.addEventListener('touchend', e => {
+    if (tx === null) return;
+    const dx = e.changedTouches[0].clientX - tx;
+    if (Math.abs(dx) > 40) flip(dx < 0 ? 1 : -1);
+    tx = null;
+  }, {passive: true});
+
+  // load the photos as textures, then show the book
+  Promise.all(IMGS.map(src => new Promise(res => { const im = new Image(); im.onload = () => res(im); im.src = src; })))
+    .then(ims => {
+      // every entry in IMGS is one full spread (blank pages included)
+      spreads = ims.map(im => { const s = {tex: makeTex(im), has: 1}; return {L: s, R: s}; });
+      staticL = spreads[0].L; staticR = spreads[0].R;
+      resize(); updateUI();
+    });
+</script>
+</body>
+</html>
