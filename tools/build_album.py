@@ -6,7 +6,8 @@
 
 - The PDF has one spread (two pages side by side) per page.
 - --cover front (default): the first PDF page is the front cover (shown on the left page
-  of the opening spread). --cover none: no cover, the book starts with a blank left page.
+  of the opening spread) and the right half of the first PDF page is the back cover
+  (shown on the right page of the last spread). --cover none: no covers.
 - The book turns left-to-right.
 - Writes albums/<id>.json (encrypted with the client code) and adds the id to manifest.json.
 - Prints the client code. The code is appended to --codes-file, which must stay OUTSIDE the repo.
@@ -71,16 +72,21 @@ def main():
                         "-scale-to-x", str(W), "-scale-to-y", "-1", a.pdf, str(tmp / "p")], check=True)
         pages = [Image.open(p) for p in sorted(tmp.glob("p-*.jpg"))]
 
-    front = None
+    front = back = None
     if a.cover == "front":
-        front, pages = pages[0], pages[1:]
+        # first PDF page is a cover spread: left half = front cover, right half = back cover
+        cov = pages[0].convert("RGB")
+        if cov.size != (W, H):
+            cov = fit_cover(cov, W, H)
+        front, back = cov.crop((0, 0, HALF, H)), cov.crop((HALF, 0, W, H))
+        pages = pages[1:]
 
     spreads = []
     # left-to-right book: the cover sits on the left page of the first spread
     spreads.append(spread(fit_cover(front, HALF, H, anchor="left"), None) if front else spread())
     for p in pages:
         spreads.append(p.convert("RGB") if p.size == (W, H) else fit_cover(p, W, H))
-    spreads.append(spread())
+    spreads.append(spread(None, back) if back else spread())
 
     html = (HERE / "template.html").read_text(encoding="utf-8")
     sound = "data:audio/mpeg;base64," + base64.b64encode((HERE / "page-turn.mp3").read_bytes()).decode()
