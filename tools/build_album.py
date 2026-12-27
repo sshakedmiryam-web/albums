@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Publish one album to the albums site.
 
-  python3 tools/build_album.py --pdf FILE --title "שם האלבום" [--cover first-last|none]
+  python3 tools/build_album.py --pdf FILE --title "שם האלבום" [--cover front|none]
                                [--id ID] [--code CODE] [--codes-file FILE]
 
 - The PDF has one spread (two pages side by side) per page.
-- --cover first-last (default): the first PDF page is the front cover and the last
-  PDF page is the back cover. --cover none: no covers, the book starts and ends blank.
+- --cover front (default): the first PDF page is the front cover (shown on the left page
+  of the opening spread). --cover none: no cover, the book starts with a blank left page.
+- The book turns left-to-right.
 - Writes albums/<id>.json (encrypted with the client code) and adds the id to manifest.json.
 - Prints the client code. The code is appended to --codes-file, which must stay OUTSIDE the repo.
 """
@@ -30,11 +31,12 @@ def gen_code():
 def norm(code):
     return code.replace("-", "").replace(" ", "").upper()
 
-def fit_cover(im, w, h):
+def fit_cover(im, w, h, anchor="center"):
     im = im.convert("RGB")
     s = max(w / im.width, h / im.height)
     im = im.resize((round(im.width * s), round(im.height * s)), Image.LANCZOS)
-    x, y = (im.width - w) // 2, (im.height - h) // 2
+    x = 0 if anchor == "left" else (im.width - w) // 2
+    y = (im.height - h) // 2
     return im.crop((x, y, x + w, y + h))
 
 def spread(left=None, right=None):
@@ -54,7 +56,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--title", required=True)
-    ap.add_argument("--cover", choices=["first-last", "none"], default="first-last")
+    ap.add_argument("--cover", choices=["front", "none"], default="front")
     ap.add_argument("--id")
     ap.add_argument("--code")
     ap.add_argument("--codes-file", default=os.path.expanduser("~/albums-private/codes.txt"))
@@ -69,16 +71,16 @@ def main():
                         "-scale-to-x", str(W), "-scale-to-y", "-1", a.pdf, str(tmp / "p")], check=True)
         pages = [Image.open(p) for p in sorted(tmp.glob("p-*.jpg"))]
 
-    front = back = None
-    if a.cover == "first-last" and len(pages) > 2:
+    front = None
+    if a.cover == "front":
         front, pages = pages[0], pages[1:]
-        back, pages = pages[-1], pages[:-1]
 
     spreads = []
-    spreads.append(spread(None, fit_cover(front, HALF, H)) if front else spread())
+    # left-to-right book: the cover sits on the left page of the first spread
+    spreads.append(spread(fit_cover(front, HALF, H, anchor="left"), None) if front else spread())
     for p in pages:
         spreads.append(p.convert("RGB") if p.size == (W, H) else fit_cover(p, W, H))
-    spreads.append(spread(fit_cover(back, HALF, H), None) if back else spread())
+    spreads.append(spread())
 
     html = (HERE / "template.html").read_text(encoding="utf-8")
     sound = "data:audio/mpeg;base64," + base64.b64encode((HERE / "page-turn.mp3").read_bytes()).decode()

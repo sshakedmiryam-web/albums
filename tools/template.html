@@ -77,30 +77,31 @@
     vec3 page(sampler2D t, float has, vec2 uv){ return has > 0.5 ? texture2D(t, uv).rgb : PAPER_BL; }
     void main(){
       float X = (vUv.x - 0.5) * 2.0;             // -1 (left edge) .. 1 (right edge), spine at 0
+      float G = -X;                               // the page turns from the left, so geometry runs leftwards from the spine
       vec2 uv = vUv;
       vec3 col = X >= 0.0 ? page(uR, hR, uv) : page(uL, hL, uv);
       col *= 1.0 - 0.08 * exp(-abs(X) * 30.0);   // crease at the spine
       if (flipping > 0.5) {
         float bestZ = -1.0; float bx = 0.0; float bf = 0.0;
-        if (X >= 0.0 && X <= c) { bestZ = 0.0; bx = X; bf = 1.0; }              // flat front, on the table
-        if (r > 0.0 && X >= c && X <= c + r) {                                 // rolling over the cylinder
-          float s = clamp((X - c) / r, 0.0, 1.0);
+        if (G >= 0.0 && G <= c) { bestZ = 0.0; bx = G; bf = 1.0; }                 // flat front, still on the left
+        if (r > 0.0 && G >= c && G <= c + r) {                                    // rolling over the cylinder
+          float s = clamp((G - c) / r, 0.0, 1.0);
           float phi2 = PI - asin(s);
           float x2 = c + r * phi2;
           float z2 = r * (1.0 - cos(phi2));
           if (x2 <= 1.0 && z2 > bestZ) { bestZ = z2; bx = x2; bf = 0.0; }
         }
-        if (X <= c) {                                                          // flat back, lying on top
-          float xc = c + PI * r + (c - X);
+        if (G <= c) {                                                             // flat back, lying on the right
+          float xc = c + PI * r + (c - G);
           if (xc <= 1.0 && 2.0 * r > bestZ) { bestZ = 2.0 * r; bx = xc; bf = 0.0; }
         }
         if (bestZ >= 0.0) {
           vec3 lc; float k;
-          if (bf > 0.5) { lc = page(uF, hF, vec2(0.5 + 0.5 * bx, uv.y)); k = 1.0; }
-          else { lc = page(uB, hB, vec2(0.5 - 0.5 * bx, uv.y)); k = 0.80 + 0.20 * clamp(bestZ / (2.0 * r + 0.0001), 0.0, 1.0); }
+          if (bf > 0.5) { lc = page(uF, hF, vec2(0.5 - 0.5 * bx, uv.y)); k = 1.0; }
+          else { lc = page(uB, hB, vec2(0.5 + 0.5 * bx, uv.y)); k = 0.80 + 0.20 * clamp(bestZ / (2.0 * r + 0.0001), 0.0, 1.0); }
           col = lc * k;
         } else {
-          col *= 1.0 - 0.25 * exp(-max(X - c, 0.0) * 14.0);                    // shadow cast by the sheet
+          col *= 1.0 - 0.25 * exp(-max(G - c, 0.0) * 14.0);                       // shadow cast by the sheet
         }
       }
       gl_FragColor = vec4(col, 1.0);
@@ -180,15 +181,16 @@
   }
 
   // dir = +1 turns the right-hand page over to the left; -1 turns it back.
+  // dir = +1 turns the left-hand page over to the right; -1 turns it back (left-to-right book).
   function flip(dir) {
     if (busy) return;
     const target = idx + dir;
     if (target < 0 || target >= spreads.length) return;
     busy = true; updateUI(); playSound();
     const i = Math.min(idx, target);
-    const front = spreads[i].R, back = spreads[i + 1].L;
-    if (dir > 0) { staticL = spreads[idx].L;  staticR = spreads[idx + 1].R; }
-    else         { staticL = spreads[target].L; staticR = spreads[idx].R; }
+    const front = spreads[i].L, back = spreads[i + 1].R;
+    if (dir > 0) { staticL = spreads[idx + 1].L; staticR = spreads[idx].R; }
+    else         { staticL = spreads[idx].L;     staticR = spreads[target].R; }
     const from = dir > 0 ? 0 : 1, to = dir > 0 ? 1 : 0;
     const t0 = performance.now();
     const tick = now => {
